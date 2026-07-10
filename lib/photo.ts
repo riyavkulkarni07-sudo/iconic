@@ -1,4 +1,4 @@
-// lib/photo.ts — FULL REPLACEMENT (thumb accuracy fix).
+// lib/photo.ts — FULL REPLACEMENT (no-skip). Every garment gets a crop;
 // Key change: thumbs now crop from the SAME compressed image Gemini analyzed,
 // so coordinates match by construction; boxes get 8% padding; small items
 // (earrings, glasses at full-body distance) keep their swatch instead of a bad crop.
@@ -78,9 +78,16 @@ export async function generateThumbs(
     let w = ((xmax - xmin) / 1000) * W;
     let h = ((ymax - ymin) / 1000) * H;
 
-    // Small items crop badly from full-body distance — a clean swatch
-    // beats a wrong crop. Skip anything under 12% of the frame both ways.
-    if (w < 0.12 * W && h < 0.12 * H) continue;
+    // Tiny items (earrings, glasses) get a ZOOMED CONTEXT WINDOW instead of
+    // a skip — a close-up region the flat-lay model can actually see.
+    if (w < 0.12 * W && h < 0.12 * H) {
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      w = Math.max(w, 0.22 * W);
+      h = Math.max(h, 0.22 * H);
+      x = cx - w / 2;
+      y = cy - h / 2;
+    }
 
     // 8% breathing room per side, clamped to the frame.
     const padX = w * 0.08;

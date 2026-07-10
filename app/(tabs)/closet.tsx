@@ -132,7 +132,8 @@ export default function ClosetScreen() {
     if (e) {
       setError(e.message);
     } else {
-      // flat-lay renders in the background (~10s); pull to refresh to see it
+      // every confirmed item generates — tiny items now have zoomed crops
+      // as source material, so the model has something real to look at
       generateGarmentImage(item.id).catch((err) =>
         console.warn('flat-lay skipped:', err?.message),
       );

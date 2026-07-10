@@ -6,7 +6,10 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import { decodeBase64, encodeBase64 } from 'jsr:@std/encoding/base64';
 
 const MODEL = 'gemini-3.1-flash-lite-image'; // Nano Banana 2 Lite
-const FLATS_DAILY_LIMIT = 15; // ~Rs.45/day worst case — the seatbelt
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// Configurable seatbelt: `npx supabase secrets set FLATS_DAILY_LIMIT=200`
+// changes it live, no redeploy. Default 100/day (~Rs.300 worst case).
+const FLATS_DAILY_LIMIT = Number(Deno.env.get('FLATS_DAILY_LIMIT') ?? '100');
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -65,19 +68,27 @@ Deno.serve(async (req) => {
       return json({ error: 'Daily flat-lay limit reached.' }, 429);
     }
 
-    // source photo: the rating where this garment was first seen
-    const { data: rating } = await admin
-      .from('ratings')
-      .select('photo_path')
-      .eq('id', item.first_seen_rating)
-      .single();
-    if (!rating?.photo_path) {
-      console.error('EXIT 404: source rating');
+    // source image: prefer the item's own crop (a close-up the model can
+    // read), fall back to the full fit pic it was first seen in.
+    let sourcePath: string | null =
+      item.thumb_path && !item.thumb_path.includes('/flats/')
+        ? item.thumb_path
+        : null;
+    if (!sourcePath) {
+      const { data: rating } = await admin
+        .from('ratings')
+        .select('photo_path')
+        .eq('id', item.first_seen_rating)
+        .single();
+      sourcePath = rating?.photo_path ?? null;
+    }
+    if (!sourcePath) {
+      console.error('EXIT 404: no source image');
       return json({ error: 'Source photo not found.' }, 404);
     }
     const { data: blob, error: dlErr } = await admin.storage
       .from('fit-pics')
-      .download(rating.photo_path);
+      .download(sourcePath);
     if (dlErr || !blob) {
       console.error('EXIT 404: photo download', dlErr?.message);
       return json({ error: 'Photo not found.' }, 404);
@@ -86,35 +97,47 @@ Deno.serve(async (req) => {
 
     const desc = [item.color, item.pattern, item.label].filter(Boolean).join(' ');
     const prompt =
-      `The photo shows a person wearing an outfit. Produce a clean e-commerce ` +
+      `The photo shows a garment being worn (it may be a full outfit or a close-up crop). Produce a clean e-commerce ` +
       `product photo of ONLY the ${desc}: the garment presented flat-lay or on an ` +
       `invisible mannequin, centered on a plain light-grey studio background. ` +
       `Reproduce its exact color, pattern, fabric texture, and details faithfully. ` +
       `Do not include the person, any body parts, or any other clothing items. ` +
       `Do not add text, logos, or props.`;
 
-    const genRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${Deno.env.get('GEMINI_API_KEY')}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              { inline_data: { mime_type: 'image/jpeg', data: photoB64 } },
-              { text: prompt },
-            ],
-          }],
-          generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
-        }),
-      },
-    );
-    if (!genRes.ok) {
-      const t = await genRes.text();
-      console.error('EXIT 502: gen', genRes.status, t.slice(0, 400));
-      return json({ error: `Image generation failed (${genRes.status}).` }, 502);
+    let genRes: Response | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      genRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${Deno.env.get('GEMINI_API_KEY')}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { inline_data: { mime_type: 'image/jpeg', data: photoB64 } },
+                { text: prompt },
+              ],
+            }],
+            generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+          }),
+        },
+      );
+      if (genRes.ok) break;
+      if (genRes.status === 503 || genRes.status === 429 || genRes.status === 500) {
+        console.error(`retry: attempt ${attempt + 1} got ${genRes.status}`);
+        await genRes.body?.cancel();
+        await sleep(2000 * (attempt + 1));
+        continue;
+      }
+      break; // non-retryable
     }
-    const g = await genRes.json();
+    if (!genRes || !genRes.ok) {
+      const t = genRes ? await genRes.text() : 'no response';
+      const st = genRes?.status ?? 0;
+      console.error('EXIT 502: gen', st, t.slice(0, 400));
+      return json({ error: `Image generation failed (${st}).` }, 502);
+    }
+    const g = await genRes!.json();
     const parts = g.candidates?.[0]?.content?.parts ?? [];
     const imgPart = parts.find(
       (p: any) => p.inlineData?.data || p.inline_data?.data,

@@ -276,43 +276,43 @@ Deno.serve(async (req) => {
       .eq('status', 'confirmed');
 
     const firstWord = (s: string) => s.toLowerCase().split(/[\s-]+/)[0] ?? '';
-    const itemIds: string[] = [];
-    const returnedItems: { id: string; box_2d: number[] | null }[] = [];
-    for (const gm of garments) {
+    const rows = garments.map((gm: any) => {
       const category = validCats.includes(gm.category) ? gm.category : 'accessory';
       const color = String(gm.color ?? '');
       const dup = (confirmed ?? []).find(
         (c) => c.category === category && color && firstWord(String(c.color ?? '')) === firstWord(color),
       );
-      const { data: item } = await admin
+      return {
+        user_id: user.id,
+        category,
+        label: String(gm.label ?? 'item'),
+        color: color || null,
+        pattern: gm.pattern ? String(gm.pattern) : null,
+        vibe_tags: Array.isArray(gm.vibe_tags) ? gm.vibe_tags.map(String) : [],
+        dup_candidate: dup?.id ?? null,
+        first_seen_rating: rating.id,
+      };
+    });
+
+    let returnedItems: { id: string; box_2d: number[] | null }[] = [];
+    if (rows.length) {
+      // one bulk insert; RETURNING preserves insert order, so ids align with garments
+      const { data: inserted } = await admin
         .from('closet_items')
-        .insert({
-          user_id: user.id,
-          category,
-          label: String(gm.label ?? 'item'),
-          color: color || null,
-          pattern: gm.pattern ? String(gm.pattern) : null,
-          vibe_tags: Array.isArray(gm.vibe_tags) ? gm.vibe_tags.map(String) : [],
-          dup_candidate: dup?.id ?? null,
-          first_seen_rating: rating.id,
-        })
-        .select('id')
-        .single();
-      if (item) {
-        itemIds.push(item.id);
-        returnedItems.push({
-          id: item.id,
-          box_2d:
-            Array.isArray(gm.box_2d) && gm.box_2d.length === 4
-              ? gm.box_2d.map(Number)
-              : null,
-        });
+        .insert(rows)
+        .select('id');
+      returnedItems = (inserted ?? []).map((item, i) => ({
+        id: item.id,
+        box_2d:
+          Array.isArray(garments[i]?.box_2d) && garments[i].box_2d.length === 4
+            ? garments[i].box_2d.map(Number)
+            : null,
+      }));
+      if (returnedItems.length) {
+        await admin
+          .from('rating_items')
+          .insert(returnedItems.map((r) => ({ rating_id: rating.id, item_id: r.id })));
       }
-    }
-    if (itemIds.length) {
-      await admin
-        .from('rating_items')
-        .insert(itemIds.map((id) => ({ rating_id: rating.id, item_id: id })));
     }
 
     return json({ rating, items: returnedItems });
