@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "iconic",
+    "name": "Iconic",
     "slug": "iconic",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -12,8 +12,9 @@
       "supportsTablet": true
     },
     "android": {
+      "package": "com.riyak.iconic",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#161210",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -33,9 +34,9 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff",
+          "backgroundColor": "#161210",
           "dark": {
-            "backgroundColor": "#000000"
+            "backgroundColor": "#161210"
           }
         }
       ],
@@ -44,6 +45,12 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "016010e3-acab-4dd7-ba34-70d7a0baa25b"
+      }
     }
   }
 }

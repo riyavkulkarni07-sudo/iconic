@@ -26,6 +26,9 @@ export default function ResultScreen() {
   const [rating, setRating] = useState<Rating | null>(null);
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [picks, setPicks] = useState<
+    { item_id: string; how: string; label: string; thumb?: string }[]
+  >([]);
   const [looks, setLooks] = useState<Record<number, {
     loading?: boolean; images?: LookImage[]; error?: string;
   }>>({});
@@ -49,6 +52,34 @@ export default function ResultScreen() {
         return;
       }
       setRating(data as Rating);
+
+      // resolve "from your closet" picks to labels + thumbs
+      const cp: { item_id: string; how: string }[] = (data as any).closet_picks ?? [];
+      if (cp.length) {
+        const { data: items } = await supabase
+          .from('closet_items')
+          .select('id,label,thumb_path')
+          .in('id', cp.map((p) => p.item_id));
+        const paths = (items ?? []).filter((i) => i.thumb_path).map((i) => i.thumb_path!);
+        const urlByPath: Record<string, string> = {};
+        if (paths.length) {
+          const { data: signedThumbs } = await supabase.storage
+            .from('fit-pics')
+            .createSignedUrls(paths, 3600);
+          for (const s of signedThumbs ?? []) {
+            if (s.signedUrl && s.path) urlByPath[s.path] = s.signedUrl;
+          }
+        }
+        setPicks(cp.map((p) => {
+          const it = (items ?? []).find((i) => i.id === p.item_id);
+          return {
+            ...p,
+            label: it?.label ?? 'closet item',
+            thumb: it?.thumb_path ? urlByPath[it.thumb_path] : undefined,
+          };
+        }));
+      }
+
       const { data: signed } = await supabase.storage
         .from('fit-pics')
         .createSignedUrl((data as Rating).photo_path, 3600);
@@ -148,6 +179,27 @@ export default function ResultScreen() {
         <Text style={[styles.cardEyebrow, { color: colors.amber, marginTop: 16 }]}>FIX</Text>
         <Text style={styles.cardBody}>{rating.fix}</Text>
       </View>
+
+      {picks.length > 0 && (
+        <>
+          <Text style={styles.sectionEyebrow}>FROM YOUR CLOSET</Text>
+          {picks.map((p) => (
+            <View key={p.item_id} style={[styles.card, styles.pickCard]}>
+              <View style={styles.pickRow}>
+                {p.thumb ? (
+                  <Image source={{ uri: p.thumb }} style={styles.pickThumb} />
+                ) : (
+                  <View style={[styles.pickThumb, { backgroundColor: colors.veil2 }]} />
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sugTitle}>{p.label}</Text>
+                  <Text style={styles.sugMeta}>{p.how}</Text>
+                </View>
+              </View>
+            </View>
+          ))}
+        </>
+      )}
 
       {rating.suggestions.length > 0 && (
         <>
@@ -252,6 +304,9 @@ const styles = StyleSheet.create({
     fontFamily: fonts.medium, fontSize: 10.5, letterSpacing: 2.5,
     color: colors.mist, marginTop: 8, marginBottom: 11, marginLeft: 3,
   },
+  pickCard: { borderLeftWidth: 2, borderLeftColor: colors.vermilion },
+  pickRow: { flexDirection: 'row', gap: 12, alignItems: 'center' },
+  pickThumb: { width: 54, height: 54, borderRadius: 12 },
   sugTitle: { fontFamily: fonts.medium, fontSize: 14.5, color: colors.text },
   sugMeta: {
     fontFamily: fonts.light, fontSize: 12.5, lineHeight: 19,

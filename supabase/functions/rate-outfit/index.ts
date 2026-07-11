@@ -55,6 +55,17 @@ const SCHEMA = {
     occasion_score: { type: 'NUMBER' },
     working: { type: 'STRING' },
     fix: { type: 'STRING' },
+    from_your_closet: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          item_id: { type: 'STRING' },
+          how: { type: 'STRING' },
+        },
+        required: ['item_id', 'how'],
+      },
+    },
     suggestions: {
       type: 'ARRAY',
       items: {
@@ -84,10 +95,10 @@ const SCHEMA = {
       },
     },
   },
-  required: ['is_outfit', 'score', 'working', 'fix', 'suggestions', 'garments'],
+  required: ['is_outfit', 'score', 'working', 'fix', 'from_your_closet', 'suggestions', 'garments'],
 };
 
-function buildPrompt(profile: any, occasion: string | null): string {
+function buildPrompt(profile: any, occasion: string | null, closetCatalog: string): string {
   const dept =
     profile?.department === 'womens' ? 'womenswear' :
     profile?.department === 'mens' ? 'menswear' : 'any section';
@@ -106,6 +117,9 @@ USER CONTEXT
 - Occasion for THIS fit: ${occasion ?? 'not given — infer the most likely occasion from the outfit'}
 - Shopping budget: ${budget}
 
+THEIR CLOSET (items they already OWN; one per line: id | category | label | color)
+${closetCatalog || '(empty — new user, skip closet recommendations)'}
+
 HARD RULES
 - Rate ONLY the clothing and styling. NEVER comment on the person's body, weight, skin, face, or attractiveness. No exceptions.
 - Be honest but constructive. Kind, specific, never cruel. No generic filler advice.
@@ -121,8 +135,9 @@ SCORING (0-10, decimals fine)
 
 OUTPUT
 - working: 1-2 sentences on the strongest thing about this fit.
+- from_your_closet: FIRST check their closet. 0-3 owned items (NOT already being worn in this photo) that would fix the issues or elevate this fit. Copy item_id EXACTLY from the closet lines above; never invent ids. For each, "how" is one concrete sentence on using it in this fit. Empty array if nothing genuinely helps.
 - fix: 1-2 sentences on the single highest-impact improvement.
-- suggestions: 1-3 purchasable items that would elevate this fit, respecting their budget. Each search_query must be concrete shopping search terms (include ${dept === 'any section' ? 'neutral terms' : dept} wording where relevant), e.g. "cream low top sneakers women".
+- suggestions: 1-3 purchasable items that would elevate this fit, respecting their budget. These may complement closet picks as genuine upgrades (e.g. their owned white sneakers work, but cream ones would settle the palette even more) — be honest, never push a purchase where an owned item fully solves it. Each search_query must be concrete shopping search terms (include ${dept === 'any section' ? 'neutral terms' : dept} wording where relevant), e.g. "cream low top sneakers women".
 - garments: every clearly visible item they are WEARING (not suggestions) — including accessories, however small: earrings, rings, watches, bags, belts, hats, scarves. category must be one of: top, bottom, shoes, layer, accessory. label is short and specific, e.g. "oversized denim jacket", "thin gold hoop earrings". For each garment also give box_2d: a tight bounding box around it as [ymin, xmin, ymax, xmax], each value normalized to 0-1000 relative to the image.`;
 }
 
@@ -185,12 +200,22 @@ Deno.serve(async (req) => {
     }
     const photoB64 = encodeBase64(new Uint8Array(await blob.arrayBuffer()));
 
+    // confirmed closet: feeds the prompt catalog AND the dup check later
+    const { data: confirmed } = await admin
+      .from('closet_items')
+      .select('id,label,category,color')
+      .eq('user_id', user.id)
+      .eq('status', 'confirmed');
+    const closetCatalog = (confirmed ?? [])
+      .map((c) => `${c.id} | ${c.category} | ${c.label} | ${c.color ?? '?'}`)
+      .join('\n');
+
     // ---- Gemini ----
     const geminiRes = await callGeminiWithRetry({
       contents: [{
         parts: [
           { inline_data: { mime_type: 'image/jpeg', data: photoB64 } },
-          { text: buildPrompt(profile, occasion ?? null) },
+          { text: buildPrompt(profile, occasion ?? null, closetCatalog) },
         ],
       }],
       generationConfig: {
@@ -243,6 +268,12 @@ Deno.serve(async (req) => {
         };
       });
 
+    const ownedIds = new Set((confirmed ?? []).map((c) => c.id));
+    const closetPicks = (Array.isArray(ai.from_your_closet) ? ai.from_your_closet : [])
+      .map((p: any) => ({ item_id: String(p.item_id ?? ''), how: String(p.how ?? '') }))
+      .filter((p: any) => ownedIds.has(p.item_id))
+      .slice(0, 3);
+
     const { data: rating, error: insErr } = await admin
       .from('ratings')
       .insert({
@@ -257,6 +288,7 @@ Deno.serve(async (req) => {
         working: String(ai.working ?? ''),
         fix: String(ai.fix ?? ''),
         suggestions,
+        closet_picks: closetPicks,
         model_version: MODEL,
       })
       .select()
@@ -269,12 +301,6 @@ Deno.serve(async (req) => {
     // ---- garments -> unconfirmed closet items (+ crude dup candidates) ----
     const validCats = ['top', 'bottom', 'shoes', 'layer', 'accessory'];
     const garments = (Array.isArray(ai.garments) ? ai.garments : []).slice(0, 8);
-    const { data: confirmed } = await admin
-      .from('closet_items')
-      .select('id,label,category,color')
-      .eq('user_id', user.id)
-      .eq('status', 'confirmed');
-
     const firstWord = (s: string) => s.toLowerCase().split(/[\s-]+/)[0] ?? '';
     const rows = garments.map((gm: any) => {
       const category = validCats.includes(gm.category) ? gm.category : 'accessory';

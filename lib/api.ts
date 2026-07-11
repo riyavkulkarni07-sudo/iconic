@@ -10,6 +10,8 @@ export type Suggestion = {
   shop_url: string;
 };
 
+export type ClosetPick = { item_id: string; how: string };
+
 export type Rating = {
   id: string;
   photo_path: string;
@@ -22,6 +24,7 @@ export type Rating = {
   working: string;
   fix: string;
   suggestions: Suggestion[];
+  closet_picks: ClosetPick[];
   created_at: string;
 };
 
